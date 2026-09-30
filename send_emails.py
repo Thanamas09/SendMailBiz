@@ -359,6 +359,7 @@ def run(csv_path=None, preview=False, at_time=None):
 
             row[status_col] = SEND_STATUS_SENT if ok else SEND_STATUS_ERROR
             _write_csv(target_csv, header, rows)
+            time.sleep(1)
     finally:
         try:
             server.quit()
