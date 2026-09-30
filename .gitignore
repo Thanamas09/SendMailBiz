@@ -1,0 +1,25 @@
+# Environment variables and credentials
+.env
+.env*
+!.env.example
+
+# Participant data and CSV files (Protected by PDPA)
+*.csv
+
+# Logs
+*.log
+send_emails.log
+
+# Generated email previews
+preview/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
