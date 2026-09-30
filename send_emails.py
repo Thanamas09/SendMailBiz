@@ -274,23 +274,27 @@ def wait_until(target_time_str):
     logger.info("Keep this window open. Press Ctrl+C at any time to cancel.")
     logger.info("=" * 60)
 
-    last_logged_min = None
     while True:
         now = datetime.now()
         remaining = int((target_dt - now).total_seconds())
         if remaining <= 0:
             break
 
-        rem_min = remaining // 60
-        if remaining in (3600, 1800, 900, 600, 300, 60) or (remaining < 60 and remaining % 10 == 0):
-            if rem_min != last_logged_min or remaining < 60:
-                h, m = divmod(remaining // 60, 60)
-                s = remaining % 60
-                logger.info("Countdown: %02d:%02d:%02d remaining...", h, m, s)
-                last_logged_min = rem_min
+        h, m = divmod(remaining // 60, 60)
+        s = remaining % 60
+
+        # Live in-place countdown on terminal every second
+        sys.stdout.write(
+            f"\r⏳ [Live Countdown] เหลือเวลา: {h:02d}:{m:02d}:{s:02d} | เวลาเป้าหมาย: {target_dt.strftime('%H:%M:%S')}  "
+        )
+        sys.stdout.flush()
 
         time.sleep(1)
 
+    sys.stdout.write(
+        f"\r⏳ [Live Countdown] เหลือเวลา: 00:00:00 | เริ่มส่งอีเมลทันที!                   \n"
+    )
+    sys.stdout.flush()
     logger.info("Target time reached (%s)! Executing now...", datetime.now().strftime("%H:%M:%S"))
 
 
