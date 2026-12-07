@@ -5,6 +5,7 @@
 
 # Participant data and CSV files (Protected by PDPA)
 *.csv
+*.bak
 
 # Logs
 *.log

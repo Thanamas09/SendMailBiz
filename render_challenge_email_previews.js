@@ -49,8 +49,8 @@ for (const track of tracks) {
     .replaceAll("{DEADLINE_TEXT}", deadlineText)
     .replaceAll("{INSTAGRAM_URL}", instagramUrl)
     .replaceAll("{openchat_name}", track.openchatName)
-    .replaceAll("{openchat_url}", track.openchatUrl)
     .replaceAll("{openchat_href}", track.openchatUrl.replaceAll("&", "&amp;"))
+    .replaceAll("{header_img_src}", "https://lh3.googleusercontent.com/d/1FBh9Q3GluIAhx2hle64LGkWYoD6wjm2r")
     .replace('src="cid:biztania_header"', `src="data:image/jpeg;base64,${headerData}"`);
   const out = path.join(previewDir, `${track.key}_track.html`);
   fs.writeFileSync(out, html, "utf8");

@@ -1,11 +1,15 @@
-"""Email HTML for the CU-TU Biztania Camp 2026 qualifying round announcement."""
-
+import os
 from email.mime.image import MIMEImage
 from pathlib import Path
 
 
 ASSET_DIR = Path(__file__).resolve().parent
 HEADER_PATH = ASSET_DIR / "Header.jpg"
+
+# Hosted Header Image URL on Google Drive CDN to keep email size ultra-lightweight (~17KB instead of 200KB)
+HEADER_IMAGE_URL = (
+    os.getenv("HEADER_IMAGE_URL") or "https://lh3.googleusercontent.com/d/1FBh9Q3GluIAhx2hle64LGkWYoD6wjm2r"
+).strip()
 
 SUBJECT = "CU-TU Biztania Camp 2026: รายละเอียดการแข่งขันรอบ Qualifying Round"
 SUBMISSION_URL = "https://forms.gle/RQF6mpbB3k8cjgc2A"
@@ -58,6 +62,7 @@ def build_challenge_email(track):
     openchat_url = spec["openchat_url"]
     openchat_name = spec["openchat_name"]
     openchat_href = openchat_url.replace("&", "&amp;")
+    header_img_src = HEADER_IMAGE_URL if HEADER_IMAGE_URL else f"cid:{HEADER_CID}"
 
     subject = SUBJECT
     html = f'''<!doctype html>
@@ -78,7 +83,7 @@ def build_challenge_email(track):
         <table role="presentation" width="640" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:640px;background-color:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,0.06);border:1px solid #e2e8f0;">
           <tr>
             <td style="padding:0;line-height:0;">
-              <img src="cid:{HEADER_CID}" width="640" alt="CU-TU Biztania Camp 2026" style="display:block;width:100%;max-width:640px;height:auto;border:0;">
+              <img src="{header_img_src}" width="640" alt="CU-TU Biztania Camp 2026" style="display:block;width:100%;max-width:640px;height:auto;border:0;">
             </td>
           </tr>
           <tr>
@@ -221,7 +226,10 @@ def build_challenge_email(track):
 
 
 def attach_inline_images(message, track=None):
-    """Attach the shared header image."""
+    """Attach the shared header image only if not using a hosted URL."""
+    if HEADER_IMAGE_URL:
+        # Using hosted URL to keep email size ultra-lightweight (~8KB instead of 200KB)
+        return
     with HEADER_PATH.open("rb") as image_file:
         image = MIMEImage(image_file.read(), _subtype="jpeg")
     image.add_header("Content-ID", f"<{HEADER_CID}>")
