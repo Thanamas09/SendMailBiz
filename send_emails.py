@@ -26,6 +26,8 @@ if hasattr(sys.stdout, "reconfigure"):
         pass
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.mime.base import MIMEBase
+from email import encoders
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 
@@ -255,27 +257,45 @@ def build_email_for_row(row, col_email, col_track, col_group, member_cols, col_t
     return email, track, group, subject, html, plain_text
 
 
-def send_email(server, to_email, subject, html, plain_text):
-    """Send one message with proper RFC 5322 MIME headers and multipart structure."""
+def send_email(server, to_email, subject, html, plain_text, certificate_path=None):
+    """Send one email, optionally attaching the team's certificate PDF."""
     domain = FROM_EMAIL.split("@")[-1] if "@" in FROM_EMAIL else "gmail.com"
     msg_id = make_msgid(domain=domain)
 
-    # Use multipart/related only if local attachments exist, otherwise clean multipart/alternative
-    has_local_attachments = (not HEADER_IMAGE_URL and HEADER_PATH.is_file()) or (
+    has_inline_attachments = (not HEADER_IMAGE_URL and HEADER_PATH.is_file()) or (
         not OPENCHAT_IMAGE_URL and OPENCHAT_PATH.is_file()
     )
 
-    if has_local_attachments:
-        msg = MIMEMultipart("related")
+    # An outer multipart/mixed container allows the email body and PDF to coexist.
+    msg = MIMEMultipart("mixed")
+    if has_inline_attachments:
+        related = MIMEMultipart("related")
+        alt = MIMEMultipart("alternative")
+        alt.attach(MIMEText(plain_text, "plain", "utf-8"))
+        alt.attach(MIMEText(html, "html", "utf-8"))
+        related.attach(alt)
+        msg.attach(related)
+        attach_inline_images(related)
+    else:
         alt = MIMEMultipart("alternative")
         alt.attach(MIMEText(plain_text, "plain", "utf-8"))
         alt.attach(MIMEText(html, "html", "utf-8"))
         msg.attach(alt)
-        attach_inline_images(msg)
-    else:
-        msg = MIMEMultipart("alternative")
-        msg.attach(MIMEText(plain_text, "plain", "utf-8"))
-        msg.attach(MIMEText(html, "html", "utf-8"))
+
+    if certificate_path:
+        certificate_path = Path(certificate_path)
+        if not certificate_path.is_file():
+            raise FileNotFoundError(f"Certificate PDF not found: {certificate_path}")
+        with certificate_path.open("rb") as attachment_file:
+            part = MIMEBase("application", "pdf")
+            part.set_payload(attachment_file.read())
+        encoders.encode_base64(part)
+        part.add_header(
+            "Content-Disposition",
+            "attachment",
+            filename=("utf-8", "", certificate_path.name),
+        )
+        msg.attach(part)
 
     msg["From"] = formataddr((FROM_NAME, FROM_EMAIL)) if FROM_NAME else FROM_EMAIL
     msg["Reply-To"] = formataddr((FROM_NAME, FROM_EMAIL)) if FROM_NAME else FROM_EMAIL
@@ -476,14 +496,57 @@ def wait_until(target_time_str):
     logger.info("Target time reached (%s)! Executing now...", datetime.now().strftime("%H:%M:%S"))
 
 
-def run(csv_path, preview=False, at_time=None, auto_confirm=False):
-    """Preview or send finalist announcement emails for qualified teams."""
+def run(csv_path, preview=False, at_time=None, auto_confirm=False, row_number=None, test_to=None, certificate_dir=None):
+    """Preview or send certificate or finalist emails according to the CSV columns."""
     if not csv_path:
         raise ValueError("csv_path is required. Please specify a CSV file.")
 
     target_csv = Path(csv_path)
     if not target_csv.is_file():
         raise FileNotFoundError(f"CSV file not found: {target_csv}")
+
+    from send_certificate_batch import (
+        certificate_messages, read_certificate_roster, send_pending, write_certificate_previews,
+    )
+
+    certificate_rows = read_certificate_roster(target_csv)
+    if certificate_rows is not None:
+        if test_to and row_number is None:
+            raise ValueError("--test-to requires --row")
+        if row_number is not None:
+            if not 2 <= row_number <= len(certificate_rows) + 1:
+                raise ValueError(f"--row must be from 2 to {len(certificate_rows) + 1}")
+            if not preview and not test_to:
+                raise ValueError("For a single certificate row, use --preview or --test-to.")
+            selected = certificate_rows[row_number - 2]
+            address = (selected["Email"] or "").strip().casefold()
+            if not address:
+                raise ValueError(f"Missing email on certificate row {row_number}")
+            certificate_rows = [
+                row for row in certificate_rows
+                if (row["Email"] or "").strip().casefold() == address
+            ]
+        drafts = certificate_messages(
+            certificate_rows, Path(certificate_dir) if certificate_dir else BASE_DIR / "certificates", test_to
+        )
+        if preview:
+            folder = PREVIEW_DIR / ("certificate-test" if row_number else "certificates")
+            output = write_certificate_previews(drafts, folder)
+            for index, (recipient, message) in enumerate(drafts.items(), start=1):
+                attachments = ", ".join(part.get_filename() for part in message.iter_attachments())
+                print(f"[{index:02d}/{len(drafts)}] {recipient} | PDF: {attachments}")
+            print(f"สร้างพรีวิวเกียรติบัตร {len(drafts)} ฉบับ | {output}")
+            return
+        destination = f" ไปที่ {test_to}" if test_to else " ไปยังอีเมลใน CSV"
+        print(f"เตรียมส่งอีเมลเกียรติบัตร {len(drafts)} ฉบับ{destination}")
+        if not auto_confirm and input("ยืนยันการส่ง? พิมพ์ y แล้วกด Enter: ").strip().lower() != "y":
+            print("ยกเลิกการส่ง")
+            return
+        if at_time:
+            wait_until(at_time)
+        ledger = ":memory:" if test_to else BASE_DIR / "certificate_delivery_2026.sqlite3"
+        send_pending(drafts, ledger)
+        return
 
     logger.info("Using CSV: %s", target_csv)
     header, rows, status_col = _read_csv(target_csv)
@@ -504,12 +567,46 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
     )
 
     groups_map = build_groups_map(rows, col_track, col_group)
+
+    if test_to and row_number is None:
+        raise ValueError("--test-to must be used together with --row to prevent sending test messages to multiple recipients.")
+
+    # --row is the physical CSV/Excel row number, including the header row.
+    selected_indexes = set(range(len(rows)))
+    if row_number is not None:
+        if row_number < 2 or row_number > len(rows) + 1:
+            raise ValueError(
+                f"--row {row_number} is out of range. Valid data rows are 2 to {len(rows) + 1} "
+                "(row 1 is the header)."
+            )
+        selected_indexes = {row_number - 2}
+
+    cert_dir = Path(certificate_dir) if certificate_dir else None
+
+    def certificate_for(row):
+        if cert_dir is None:
+            return None
+        if col_team is None or len(row) <= col_team or not row[col_team].strip():
+            raise ValueError(
+                "Cannot identify the team name column. Ensure the CSV header contains "
+                "'ชื่อทีม' or 'Team Name'."
+            )
+        team_name = row[col_team].strip()
+        # Match the PDF filename to the team name, e.g. Team Alpha.pdf.
+        candidate = cert_dir / f"{team_name}.pdf"
+        if not candidate.is_file():
+            raise FileNotFoundError(
+                f"Certificate PDF for team '{team_name}' was not found: {candidate}"
+            )
+        return candidate
     logger.info("Detected %d qualified group(s): %s", len(groups_map), list(groups_map.keys()))
 
     if preview:
         PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
         count = 0
         for index, row in enumerate(rows, start=1):
+            if (index - 1) not in selected_indexes:
+                continue
             try:
                 res = build_email_for_row(
                     row,
@@ -530,6 +627,14 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
                 continue
 
             email, track, group, _subject, html, _plain_text = res
+            original_email = email
+            if test_to:
+                email = test_to
+            cert_path = certificate_for(row) if cert_dir is not None else None
+            logger.info(
+                "Preview recipient: %s (CSV email: %s) | Certificate: %s",
+                email, original_email, cert_path.name if cert_path else "not attached"
+            )
             safe_email = re.sub(r'[<>:"/\\|?*]', '_', email.strip())
             out_path = PREVIEW_DIR / f"finalist_group_{group}_{track}_{index:02d}_{safe_email}.html"
             out_path.write_text(preview_html(html), encoding="utf-8")
@@ -553,6 +658,8 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
     # Filter pending rows (excluding sent or already skipped)
     pending_items = []
     for index, row in enumerate(rows):
+        if index not in selected_indexes:
+            continue
         current_status = row[status_col] if status_col < len(row) else ""
         if current_status in (SEND_STATUS_SENT, SEND_STATUS_SKIPPED):
             continue
@@ -573,7 +680,11 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
             logger.info("Row %d marked as skipped (not qualified / empty group)", index + 2)
             continue
 
-        pending_items.append((index, row, res))
+        email, track, group, subject, html, plain_text = res
+        cert_path = certificate_for(row) if cert_dir is not None else None
+        if test_to:
+            email = test_to
+        pending_items.append((index, row, (email, track, group, subject, html, plain_text), cert_path))
 
     if not pending_items:
         logger.info("Nothing to do - every qualified row is already marked sent or skipped.")
@@ -593,12 +704,19 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
     print(f"🏷️  ชื่อผู้ส่งที่แสดง:   {sender_display}")
     print(f"🌐 เซิร์ฟเวอร์ SMTP:    {SMTP_HOST}:{SMTP_PORT}")
     print(f"👥 จำนวนอีเมลที่จะส่ง:  {len(pending_items)} ฉบับ (คัดกรองเฉพาะผู้ผ่านเข้ารอบ)")
+    if row_number is not None:
+        print(f"🎯 แถว CSV/Excel ที่เลือก: {row_number} (นับหัวตารางเป็นแถว 1)")
+    if test_to:
+        print(f"🧪 TEST MODE: ทุกอีเมลจะถูกส่งไปที่ {test_to}")
+    if cert_dir is not None:
+        print(f"📎 โฟลเดอร์ PDF:          {cert_dir}")
     print(f"⏱️  โหมดการส่ง:          {mode_text}")
     print("-" * 70)
     print(f"รายชื่อผู้รับที่จะส่ง ({len(pending_items)} ฉบับ):")
-    for step_num, (_r_idx, _r, (_to_email, _trk, _grp, _subj, _h, _pt)) in enumerate(pending_items, 1):
+    for step_num, (_r_idx, _r, (_to_email, _trk, _grp, _subj, _h, _pt), _cert) in enumerate(pending_items, 1):
         _team = _r[col_team].strip() if col_team is not None and len(_r) > col_team else "-"
-        print(f"  [{step_num:02d}] {_to_email:<35} | กลุ่ม {_grp} ({_trk}: {_team})")
+        _attachment = _cert.name if _cert else "ไม่มี"
+        print(f"  [{step_num:02d}] {_to_email:<35} | กลุ่ม {_grp} ({_trk}: {_team}) | PDF: {_attachment}")
     print("=" * 70)
 
     if not auto_confirm:
@@ -643,11 +761,11 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
             formataddr((FROM_NAME, FROM_EMAIL)) if FROM_NAME else FROM_EMAIL,
         )
 
-        for step, (row_idx, row, (email, track, group, subject, html, plain_text)) in enumerate(
+        for step, (row_idx, row, (email, track, group, subject, html, plain_text), cert_path) in enumerate(
             pending_items, start=1
         ):
             try:
-                ok = send_email(server, email, subject, html, plain_text)
+                ok = send_email(server, email, subject, html, plain_text, certificate_path=cert_path)
             except OSError as exc:
                 logger.error(
                     "Stopping - SMTP session broken (%s); remaining rows are unchanged.",
@@ -655,8 +773,11 @@ def run(csv_path, preview=False, at_time=None, auto_confirm=False):
                 )
                 break
 
-            row[status_col] = SEND_STATUS_SENT if ok else SEND_STATUS_ERROR
-            _write_csv(target_csv, header, rows)
+            if not test_to:
+                row[status_col] = SEND_STATUS_SENT if ok else SEND_STATUS_ERROR
+                _write_csv(target_csv, header, rows)
+            else:
+                logger.info("TEST MODE: CSV send_status left unchanged for original recipient.")
             if step < len(pending_items):
                 logger.info(
                     "Progress: [%d/%d] sent to %s (Group %s, %s). Waiting %.1fs before next...",
@@ -692,7 +813,25 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Send CU-TU Biztania Camp 2026 Finalist announcement emails."
+        description="Send CU-TU Biztania Camp 2026 certificate or finalist announcement emails."
+            
+    )
+    parser.add_argument(
+    "--row",
+    type=int,
+    help="เลือกแถวที่ต้องการส่ง"
+    )
+
+    parser.add_argument(
+        "--test-to",
+        type=str,
+        help="กำหนดอีเมลผู้รับสำหรับทดสอบ"
+    )
+    parser.add_argument(
+        "--certificate-dir",
+        type=Path,
+        default=None,
+        help="โฟลเดอร์ PDF ใบเกียรติบัตรที่ตั้งชื่อไฟล์ตรงกับชื่อทีม เช่น Team Alpha.pdf",
     )
     parser.add_argument(
         "csv_file",
@@ -746,10 +885,15 @@ if __name__ == "__main__":
         print("=" * 65 + "\n")
         sys.exit(1)
 
+    if args.test_to and not args.row:
+        parser.error("--test-to ต้องใช้คู่กับ --row เพื่อป้องกันการส่งทดสอบหลายฉบับ")
+    if args.certificate_dir and not args.certificate_dir.is_dir():
+        parser.error(f"ไม่พบโฟลเดอร์ PDF: {args.certificate_dir}")
+
     csv_path = Path(chosen_csv)
     if not csv_path.is_file():
         print(f"\n❌ ไม่พบไฟล์ CSV: '{csv_path}'")
         print("กรุณาตรวจสอบว่าพิมพ์ชื่อไฟล์ถูกต้อง หรือไฟล์อยู่ในโฟลเดอร์นี้หรือไม่\n")
         sys.exit(1)
 
-    run(csv_path=csv_path, preview=args.preview, at_time=args.at_time, auto_confirm=args.auto_confirm)
+    run(csv_path=csv_path, preview=args.preview, at_time=args.at_time, auto_confirm=args.auto_confirm, row_number=args.row, test_to=args.test_to, certificate_dir=args.certificate_dir)

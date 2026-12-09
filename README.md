@@ -62,3 +62,19 @@ python schedule_send.py "ชื่อไฟล์.csv" 18:00
 # หรือ
 python send_emails.py "ชื่อไฟล์.csv" --at 18:00
 ```
+
+### 4. ตรวจและส่งอีเมลทดสอบจาก CSV ทีละแถว
+
+รันจาก Terminal ในโฟลเดอร์ `SendMailBiz` เปลี่ยน `--row 4` เป็นเลขแถวใน `Export.csv` โดยนับหัวตารางเป็นแถว 1 และใส่อีเมลทดสอบของคุณใน `--test-to` หากอีเมลใน CSV เดียวกันมีหลายรายการ ระบบจะรวมเกียรติบัตรไว้ในฉบับเดียว
+
+**ดูพรีวิวใน Terminal โดยยังไม่ส่ง**
+
+```powershell
+python -X utf8 .\test_certificate_email.py --row 4 --test-to "tbbbossmath@gmail.com"
+```
+
+**ส่งทดสอบจริงไปยังอีเมลที่ระบุใน `--test-to`**
+
+```powershell
+python -X utf8 .\test_certificate_email.py --row 4 --test-to "tbbbossmath@gmail.com" --send
+```
